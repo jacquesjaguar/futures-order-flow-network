@@ -1,32 +1,65 @@
-# Limit-order-book microstructure across venues and asset classes
+# Temporal order-flow imbalance in crypto spot markets
 
-How does liquidity differ between an equity on a lit exchange and a crypto pair on a 24/7 venue, and does order-flow imbalance move prices the same way in both?
+**Out-of-sample predictability and cross-exchange robustness**
 
-> **Status:** work in progress. The metric library and its tests are in place; the comparative study is being built notebook by notebook.
+> **Status:** in progress (December 2026 – February 2027). The metric library, its tests and the data pipeline are in place; results will be added as each step is completed, including negative ones.
 
-## Questions
+## Research question
 
-1. **Liquidity:** quoted and effective spreads (in bps of the mid), top-of-book depth and depth imbalance, by venue and time of day.
-2. **Price formation:** does best-level order-flow imbalance (OFI) explain short-horizon mid-price changes, and is the price-impact coefficient comparable across assets once normalised by depth?
-3. **Market structure:** what differs between venues (tick size, trading hours, fragmentation, maker-taker fees) and how it shows up in the numbers.
+Does taking the **time structure** of order-flow imbalance (OFI) into account improve the prediction of short-horizon mid-price changes **out of sample**, relative to the classical aggregated OFI of Cont, Kukanov & Stoikov (2014), and does any gain **transfer across assets and exchanges** without recalibration?
 
-## Metrics (`src/lob/metrics.py`)
+This is a deliberately narrow, falsifiable extension of existing work, not a claim of novelty: Kolm, Turiel & Westray (2023) already show that lagged, multi-level OFI carries predictive information. The aim here is to test whether a simple, interpretable linear filter captures that information, and how robust it is across markets.
 
-| Function | Meaning |
+## Data
+
+| | |
 |---|---|
-| `quoted_spread_bps` | (ask − bid) / mid |
-| `effective_spread_bps` | 2 · side · (trade price − mid) / mid |
-| `microprice` | size-weighted mid |
-| `depth_imbalance` | (bid size − ask size) / (bid size + ask size) |
-| `order_flow_imbalance` | best-level OFI, Cont, Kukanov & Stoikov (2014) |
-| `ofi_price_impact` | regression of Δmid on aggregated OFI: slope, R², n |
-| `liquidity_summary` | one comparable row per venue / asset |
+| Source | [Tardis.dev](https://docs.tardis.dev/downloadable-csv-files) `quotes` (best bid/ask prices and sizes), free for the first day of each month |
+| Markets | Binance Spot and OKX Spot, BTC/USDT and ETH/USDT |
+| Dates | 1st of each month, January 2024 – November 2026: 35 dates, 140 files |
+| Split | train 2024 (12 days) · validation 2025 (12) · **test 2026 (11), locked until the end** |
+| Implementation check | LOBSTER free sample (Nasdaq, 21 June 2012), used only to check the OFI computation against CKS 2014 |
 
-Every function is unit-tested on hand-built order books (`tests/`), including a simulated book where the true impact is known and must be recovered.
+`python scripts/download_tardis.py` fetches the files; raw data is not committed.
 
-## Data (not committed)
+## Method
 
-Free sample data is enough to start, for example LOBSTER sample files (Nasdaq equities) and public historical best-bid/offer data published by some crypto exchanges. Raw files go in `data/` and are ignored by git.
+**Target.** Mid-price change over the next *h* seconds, in basis points: `Y(t,h) = 1e4 · log(m(t+h) / m(t))`, with *h* = 5 s (main) and 1 s, 10 s (secondary).
+
+**Features.** Best-level OFI aggregated per second and normalised by depth estimated on past data only.
+
+| Model | Prediction |
+|---|---|
+| M0 | zero (naive baseline) |
+| QI | queue imbalance at time *t* (state of the book, no history) |
+| M1 | classical OFI: equal-weight sum of the last 10 seconds |
+| M2 | exponentially weighted OFI, decay chosen on the validation set |
+| M3 | freely estimated filter over the last 10 seconds (Ridge) |
+
+**Statistics.**
+- Out-of-sample R², MSE and information coefficient against M0.
+- Main test: loss differential M1 vs M3 (Diebold–Mariano), with HAC standard errors because 5-second targets sampled every second overlap; results checked on non-overlapping samples.
+- Block bootstrap confidence intervals; results reported day by day; Holm correction for secondary comparisons.
+
+**Robustness.** Transfer matrix: fit on one asset/exchange, evaluate on the others without recalibration.
+
+**Economic value.** Break-even analysis: is the predicted move larger than half-spread plus fees? Sensitivity to fee levels.
+
+**Extension (if time allows).** Cross-exchange lead–lag: does Binance OFI predict OKX mid-price changes, and the reverse?
+
+## Known limitations
+
+- Only 35 distinct dates; BTC/ETH and the two exchanges are strongly correlated, so the 140 files are far from independent.
+- First-day-of-month sampling may not be representative (calendar effects).
+- Top-of-book quotes only: no deeper levels, no queue positions, no latency model.
+
+## Repository layout
+
+```
+scripts/download_tardis.py   free data download (idempotent)
+src/lob/metrics.py           spreads, microprice, depth imbalance, OFI, impact regression
+tests/                       unit tests on hand-built order books
+```
 
 ## Run it
 
@@ -34,15 +67,22 @@ Free sample data is enough to start, for example LOBSTER sample files (Nasdaq eq
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 PYTHONPATH=src pytest -q
+python scripts/download_tardis.py --limit 1
 ```
 
 ## Roadmap
 
-- [ ] Loaders for one equity sample and one crypto pair into the common format
-- [ ] Liquidity profile by time of day for each asset
-- [ ] OFI price-impact regressions at 1 s, 10 s, 60 s; compare across assets
-- [ ] Write-up: what the differences say about each market's structure
+- [ ] Data download and quality report (gaps, crossed quotes, timestamps)
+- [ ] OFI check on LOBSTER against CKS 2014
+- [ ] Targets, features and chronological split
+- [ ] M0, QI, M1 out of sample
+- [ ] M2, M3 and the main loss-differential test
+- [ ] Transfer matrix and cost analysis
+- [ ] Research note (6–8 pages) with results and limitations
 
-## Reference
+## References
 
-Cont, R., Kukanov, A., & Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics*, 12(1), 47–88.
+- Cont, R., Kukanov, A., & Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics*, 12(1), 47–88.
+- Gould, M. D., & Bonart, J. (2016). Queue imbalance as a one-tick-ahead price predictor in a limit order book. *Market Microstructure and Liquidity*, 2(2).
+- Kolm, P. N., Turiel, J., & Westray, N. (2023). Deep order flow imbalance: Extracting alpha at multiple horizons from the limit order book. *Mathematical Finance*, 33(4), 1044–1081.
+- Diebold, F. X., & Mariano, R. S. (1995). Comparing predictive accuracy. *Journal of Business & Economic Statistics*, 13(3), 253–263.
