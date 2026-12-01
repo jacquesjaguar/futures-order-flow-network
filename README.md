@@ -1,64 +1,75 @@
-# Temporal order-flow imbalance in crypto spot markets
+# Order-flow networks in CME futures
 
-**Out-of-sample predictability and cross-exchange robustness**
+**Does order flow in one market predict short-horizon price moves in another?**
 
-> **Status:** in progress (December 2026 – February 2027). The metric library, its tests and the data pipeline are in place; results will be added as each step is completed, including negative ones.
+> **Status:** in progress (December 2026 – February 2027). The order-flow metric library, its tests and the data pipeline are in place; results will be added as each step is completed, including negative ones.
 
 ## Research question
 
-Does taking the **time structure** of order-flow imbalance (OFI) into account improve the prediction of short-horizon mid-price changes **out of sample**, relative to the classical aggregated OFI of Cont, Kukanov & Stoikov (2014), and does any gain **transfer across assets and exchanges** without recalibration?
+Does the order-flow imbalance (OFI) of other futures markets improve the **out-of-sample** prediction of a market's mid-price change over the next few seconds, beyond its own order flow, and can these lead–lag dependencies be summarised by a **directed graph that is stable over time**?
 
-This is a deliberately narrow, falsifiable extension of existing work, not a claim of novelty: Kolm, Turiel & Westray (2023) already show that lagged, multi-level OFI carries predictive information. The aim here is to test whether a simple, interpretable linear filter captures that information, and how robust it is across markets.
+The six markets cover four asset classes traded on the same venue (CME Globex):
+
+| Symbol | Contract | Asset class |
+|---|---|---|
+| ES | E-mini S&P 500 | equity index |
+| NQ | E-mini Nasdaq-100 | equity index |
+| ZN | 10-year US Treasury note | rates |
+| 6E | Euro FX | currency |
+| CL | WTI crude oil | energy |
+| GC | Gold | metals |
+
+This is an empirical extension of existing work, not a claim of novelty: Cont, Kukanov & Stoikov (2014) relate price changes to a market's own OFI, and Cont, Cucuringu & Zhang (2023) show that lagged OFI of other stocks carries predictive information that decays quickly. Here the question is taken across asset classes and read as a network.
 
 ## Data
 
 | | |
 |---|---|
-| Source | [Tardis.dev](https://docs.tardis.dev/downloadable-csv-files) `quotes` (best bid/ask prices and sizes), free for the first day of each month |
-| Markets | Binance Spot and OKX Spot, BTC/USDT and ETH/USDT |
-| Dates | 1st of each month, January 2024 – November 2026: 35 dates, 140 files |
+| Source | [Databento](https://databento.com), dataset `GLBX.MDP3` (CME Globex), schema `mbp-1` (every change of the best bid/ask and their sizes) |
+| Contracts | front month, volume-based roll (`ES.v.0`, …) |
+| Sampling | second Tuesday of each month, January 2024 – November 2026 (35 days), 09:30–16:00 New York time |
 | Split | train 2024 (12 days) · validation 2025 (12) · **test 2026 (11), locked until the end** |
-| Implementation check | LOBSTER free sample (Nasdaq, 21 June 2012), used only to check the OFI computation against CKS 2014 |
 
-`python scripts/download_tardis.py` fetches the files; raw data is not committed.
+`python scripts/download_databento.py` prints a cost estimate first; nothing is downloaded without `--download` and a budget. Raw data is not committed (licensed).
 
 ## Method
 
-**Target.** Mid-price change over the next *h* seconds, in basis points: `Y(t,h) = 1e4 · log(m(t+h) / m(t))`, with *h* = 5 s (main) and 1 s, 10 s (secondary).
+**Target.** Mid-price change of market *i* over the next *h* seconds, in basis points: `Y_i(t,h) = 1e4 · log(m_i(t+h) / m_i(t))`; *h* = 5 s (main), 1 s and 30 s (secondary).
 
-**Features.** Best-level OFI aggregated per second and normalised by depth estimated on past data only.
+**Features.** Best-level OFI of each market, aggregated on a time grid (1 s, and 100 ms to look for sub-second leads), normalised by that market's depth estimated on past data only.
 
-| Model | Prediction |
+| Model | Information used to predict market *i* |
 |---|---|
-| M0 | zero (naive baseline) |
-| QI | queue imbalance at time *t* (state of the book, no history) |
-| M1 | classical OFI: equal-weight sum of the last 10 seconds |
-| M2 | exponentially weighted OFI, decay chosen on the validation set |
-| M3 | freely estimated filter over the last 10 seconds (Ridge) |
+| M0 | none (prediction = 0) |
+| M1 | own OFI, last *K* intervals, plus own past returns |
+| M2 | M1 + lagged OFI of the five other markets (Ridge / LASSO) |
+
+**The graph.** The cross-market coefficients of M2 define a weighted directed graph: an edge *j → i* means that order flow in *j* helps predict *i*. Reported: in/out-strength of each market, decay of edges with the lag, and stability of the graph between 2024, 2025 and 2026.
 
 **Statistics.**
-- Out-of-sample R², MSE and information coefficient against M0.
-- Main test: loss differential M1 vs M3 (Diebold–Mariano), with HAC standard errors because 5-second targets sampled every second overlap; results checked on non-overlapping samples.
-- Block bootstrap confidence intervals; results reported day by day; Holm correction for secondary comparisons.
+- Out-of-sample R² and Diebold–Mariano tests of M2 vs M1 for each market, with HAC standard errors (overlapping targets) and block bootstrap.
+- Edge significance with Benjamini–Hochberg control of the false discovery rate (many edges × lags).
+- Results reported day by day.
 
-**Robustness.** Transfer matrix: fit on one asset/exchange, evaluate on the others without recalibration.
+**Controls against spurious lead–lag.**
+- Own past returns and a common market factor in every model.
+- Staleness of quotes (time since last update) as a control; check that edges survive at the finer 100 ms grid.
+- Macro-release minutes (8:30, 10:00, 14:00 New York) flagged and analysed separately.
 
-**Economic value.** Break-even analysis: is the predicted move larger than half-spread plus fees? Sensitivity to fee levels.
-
-**Extension (if time allows).** Cross-exchange lead–lag: does Binance OFI predict OKX mid-price changes, and the reverse?
+**Economic value.** Is the predicted move larger than half the spread plus fees? Sensitivity to cost assumptions.
 
 ## Known limitations
 
-- Only 35 distinct dates; BTC/ETH and the two exchanges are strongly correlated, so the 140 files are far from independent.
-- First-day-of-month sampling may not be representative (calendar effects).
-- Top-of-book quotes only: no deeper levels, no queue positions, no latency model.
+- 35 days only; regimes (rates cycle, oil shocks) may not repeat.
+- Predictive is not causal: a common driver can create an edge.
+- Top of book only; no queue positions or latency model; front-month rolls handled by the data vendor's volume rule.
 
 ## Repository layout
 
 ```
-scripts/download_tardis.py   free data download (idempotent)
-src/lob/metrics.py           spreads, microprice, depth imbalance, OFI, impact regression
-tests/                       unit tests on hand-built order books
+scripts/download_databento.py   cost estimate, then download (API key from environment)
+src/lob/metrics.py              spreads, microprice, depth imbalance, OFI, impact regression
+tests/                          unit tests on hand-built order books
 ```
 
 ## Run it
@@ -67,22 +78,23 @@ tests/                       unit tests on hand-built order books
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 PYTHONPATH=src pytest -q
-python scripts/download_tardis.py --limit 1
+export DATABENTO_API_KEY=...        # never commit it
+python scripts/download_databento.py            # estimate only
 ```
 
 ## Roadmap
 
-- [ ] Data download and quality report (gaps, crossed quotes, timestamps)
-- [ ] OFI check on LOBSTER against CKS 2014
+- [ ] Cost estimate, download and data-quality report (gaps, crossed quotes, roll dates)
+- [ ] OFI per market; contemporaneous check of Cont–Kukanov–Stoikov on ES
 - [ ] Targets, features and chronological split
-- [ ] M0, QI, M1 out of sample
-- [ ] M2, M3 and the main loss-differential test
-- [ ] Transfer matrix and cost analysis
+- [ ] M0 and M1 for each market
+- [ ] M2, the graph, and the main tests
+- [ ] Stability of the graph across years; cost analysis
 - [ ] Research note (6–8 pages) with results and limitations
 
 ## References
 
 - Cont, R., Kukanov, A., & Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics*, 12(1), 47–88.
-- Gould, M. D., & Bonart, J. (2016). Queue imbalance as a one-tick-ahead price predictor in a limit order book. *Market Microstructure and Liquidity*, 2(2).
-- Kolm, P. N., Turiel, J., & Westray, N. (2023). Deep order flow imbalance: Extracting alpha at multiple horizons from the limit order book. *Mathematical Finance*, 33(4), 1044–1081.
+- Cont, R., Cucuringu, M., & Zhang, C. (2023). Cross-impact of order flow imbalance in equity markets. *Quantitative Finance*, 23(10), 1373–1393.
 - Diebold, F. X., & Mariano, R. S. (1995). Comparing predictive accuracy. *Journal of Business & Economic Statistics*, 13(3), 253–263.
+- Benjamini, Y., & Hochberg, Y. (1995). Controlling the false discovery rate. *Journal of the Royal Statistical Society B*, 57(1), 289–300.
