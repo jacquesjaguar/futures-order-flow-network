@@ -1,1 +1,1 @@
-Raw data is not committed. Put downloaded files here; see the main README for sources.
+Raw data is not committed. Run `python scripts/download_tardis.py` to fetch the free Tardis.dev quote files into data/raw/.
