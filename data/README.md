@@ -1,1 +1,1 @@
-Raw data is not committed. Run `python scripts/download_tardis.py` to fetch the free Tardis.dev quote files into data/raw/.
+Raw data is not committed (CME data is licensed). Run `python scripts/download_databento.py` to estimate the cost, then add `--download --budget <USD>` to fetch the files into data/raw/.
