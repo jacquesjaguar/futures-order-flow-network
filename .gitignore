@@ -6,3 +6,4 @@ data/*
 !data/README.md
 .env
 .DS_Store
+.pytest_cache/
