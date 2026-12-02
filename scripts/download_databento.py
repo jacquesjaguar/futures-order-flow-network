@@ -1,18 +1,21 @@
-"""Estimate the cost of, then download, the CME futures data used in this study.
+"""Estimate the cost of, then download, the daily CME futures bars used in this study.
 
-Data: Databento, dataset GLBX.MDP3 (CME Globex), front-month continuous contracts
-rolled by volume (e.g. ES.v.0), US cash session 09:30-16:00 New York time,
-on the second Tuesday of each month.
+Data: Databento, dataset GLBX.MDP3 (CME Globex, history from June 2010), schema
+ohlcv-1d (one bar per contract per day). For each product two continuous series
+are fetched: the front contract (rank 0) and the next one (rank 1), both rolled
+by volume (e.g. ES.v.0 and ES.v.1). Databento continuous series are NOT
+back-adjusted: each bar keeps the price and instrument_id of the real contract.
+Having rank 1 lets us compute returns across a roll without an artificial jump
+(see src/nm/data.py).
 
 The API key is read from the DATABENTO_API_KEY environment variable.
 Never write the key in a file of this repository.
 
 Usage
 -----
-    python scripts/download_databento.py --list                 # the dates, no API call
-    python scripts/download_databento.py                        # cost estimate only (free)
-    python scripts/download_databento.py --schema bbo-1s        # estimate for a cheaper schema
-    python scripts/download_databento.py --download --budget 100  # download if total <= 100 USD
+    python scripts/download_databento.py --list                  # the products, no API call
+    python scripts/download_databento.py                         # cost estimate only (free)
+    python scripts/download_databento.py --download --budget 20  # download if total <= 20 USD
 
 Nothing is downloaded (and nothing is billed) without --download, and the
 download is refused if the estimated total exceeds --budget.
@@ -21,72 +24,89 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date, timedelta
 from pathlib import Path
 
-import pandas as pd
-
 DATASET = "GLBX.MDP3"
+SCHEMA = "ohlcv-1d"
+
+# 38 liquid CME Group futures, six asset classes.
 PRODUCTS = {
-    "ES": "E-mini S&P 500 (equity index)",
-    "NQ": "E-mini Nasdaq-100 (equity index)",
-    "ZN": "10-year US Treasury note (rates)",
-    "6E": "Euro FX (currency)",
-    "CL": "WTI crude oil (energy)",
-    "GC": "Gold (metals)",
+    # equity indices
+    "ES": ("E-mini S&P 500", "equity"),
+    "NQ": ("E-mini Nasdaq-100", "equity"),
+    "YM": ("E-mini Dow", "equity"),
+    "RTY": ("E-mini Russell 2000", "equity"),
+    "NKD": ("Nikkei 225 (USD)", "equity"),
+    # interest rates
+    "ZT": ("2-year T-note", "rates"),
+    "ZF": ("5-year T-note", "rates"),
+    "ZN": ("10-year T-note", "rates"),
+    "ZB": ("30-year T-bond", "rates"),
+    "UB": ("Ultra T-bond", "rates"),
+    "SR3": ("3-month SOFR", "rates"),
+    # currencies
+    "6E": ("Euro", "fx"),
+    "6J": ("Japanese yen", "fx"),
+    "6B": ("British pound", "fx"),
+    "6A": ("Australian dollar", "fx"),
+    "6C": ("Canadian dollar", "fx"),
+    "6S": ("Swiss franc", "fx"),
+    "6N": ("New Zealand dollar", "fx"),
+    "6M": ("Mexican peso", "fx"),
+    # energy
+    "CL": ("WTI crude oil", "energy"),
+    "BZ": ("Brent crude oil", "energy"),
+    "HO": ("Heating oil", "energy"),
+    "RB": ("RBOB gasoline", "energy"),
+    "NG": ("Natural gas", "energy"),
+    # metals
+    "GC": ("Gold", "metals"),
+    "SI": ("Silver", "metals"),
+    "HG": ("Copper", "metals"),
+    "PL": ("Platinum", "metals"),
+    "PA": ("Palladium", "metals"),
+    # agriculture and livestock
+    "ZC": ("Corn", "agri"),
+    "ZW": ("Chicago wheat", "agri"),
+    "KE": ("KC hard red wheat", "agri"),
+    "ZS": ("Soybeans", "agri"),
+    "ZM": ("Soybean meal", "agri"),
+    "ZL": ("Soybean oil", "agri"),
+    "LE": ("Live cattle", "agri"),
+    "GF": ("Feeder cattle", "agri"),
+    "HE": ("Lean hogs", "agri"),
 }
-SYMBOLS = [f"{p}.v.0" for p in PRODUCTS]          # front month, volume-based roll
-SESSION = ("09:30", "16:00")                      # New York time
-TZ = "America/New_York"
+RANKS = (0, 1)  # front and next contract
 
 
-def second_tuesdays(start: date, end: date) -> list[date]:
-    out, y, m = [], start.year, start.month
-    while date(y, m, 1) <= end:
-        first = date(y, m, 1)
-        first_tue = first + timedelta(days=(1 - first.weekday()) % 7)
-        out.append(first_tue + timedelta(days=7))
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    return out
-
-
-def window_utc(d: date) -> tuple[pd.Timestamp, pd.Timestamp]:
-    s = pd.Timestamp(f"{d} {SESSION[0]}", tz=TZ).tz_convert("UTC")
-    e = pd.Timestamp(f"{d} {SESSION[1]}", tz=TZ).tz_convert("UTC")
-    return s, e
+def symbols(products=PRODUCTS, ranks=RANKS) -> list[str]:
+    return [f"{p}.v.{r}" for p in products for r in ranks]
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--start", default="2024-01-01")
-    p.add_argument("--end", default="2026-11-30")
-    p.add_argument("--schema", default="mbp-1", help="mbp-1 (event-level top of book) or bbo-1s (1-second snapshots)")
+    p.add_argument("--start", default="2010-06-07")
+    p.add_argument("--end", default="2026-12-01")
     p.add_argument("--out", default="data/raw")
-    p.add_argument("--list", action="store_true", help="print the dates and exit")
+    p.add_argument("--list", action="store_true", help="print the products and exit")
     p.add_argument("--download", action="store_true")
     p.add_argument("--budget", type=float, default=0.0, help="maximum total cost in USD for --download")
     a = p.parse_args()
 
-    days = second_tuesdays(date.fromisoformat(a.start), date.fromisoformat(a.end))
-    print(f"{len(days)} dates, symbols {', '.join(SYMBOLS)}, schema {a.schema}")
+    syms = symbols()
+    print(f"{len(PRODUCTS)} products, {len(syms)} continuous series, {a.start} -> {a.end}, schema {SCHEMA}")
     if a.list:
-        for d in days:
-            s, e = window_utc(d)
-            print(d, s.isoformat(), "->", e.isoformat())
+        for k, (name, cls) in PRODUCTS.items():
+            print(f"{k:>4}  {cls:<7} {name}")
         return 0
 
     import databento as db  # imported here so --list works without the package
 
     client = db.Historical()  # uses DATABENTO_API_KEY
-    costs = {}
-    for d in days:
-        s, e = window_utc(d)
-        costs[d] = client.metadata.get_cost(
-            dataset=DATASET, start=s, end=e, symbols=SYMBOLS,
-            schema=a.schema, stype_in="continuous",
-        )
-        print(f"{d}: {costs[d]:8.2f} USD")
-    total = sum(costs.values())
+    total = client.metadata.get_cost(
+        dataset=DATASET, start=a.start, end=a.end, symbols=syms,
+        schema=SCHEMA, stype_in="continuous",
+    )
     print(f"TOTAL estimated: {total:.2f} USD")
 
     if not a.download:
@@ -96,19 +116,18 @@ def main() -> int:
         print(f"Refused: estimated total {total:.2f} USD exceeds budget {a.budget:.2f} USD.")
         return 1
 
-    outdir = Path(a.out) / a.schema
+    outdir = Path(a.out)
     outdir.mkdir(parents=True, exist_ok=True)
-    for d in days:
-        target = outdir / f"{d}.dbn.zst"
-        if target.exists() and target.stat().st_size > 0:
-            continue
-        s, e = window_utc(d)
-        print(f"downloading {d}", flush=True)
-        client.timeseries.get_range(
-            dataset=DATASET, start=s, end=e, symbols=SYMBOLS,
-            schema=a.schema, stype_in="continuous", path=target,
-        )
-    print("done")
+    target = outdir / f"{SCHEMA}_{a.start}_{a.end}.dbn.zst"
+    client.timeseries.get_range(
+        dataset=DATASET, start=a.start, end=a.end, symbols=syms,
+        schema=SCHEMA, stype_in="continuous", path=target,
+    )
+    # also save a parquet copy with the continuous symbol on each row
+    store = db.DBNStore.from_file(target)
+    df = store.to_df(map_symbols=True)
+    df.to_parquet(outdir / f"{SCHEMA}.parquet")
+    print(f"saved {len(df)} bars to {outdir}")
     return 0
 
 
